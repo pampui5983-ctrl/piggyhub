@@ -212,13 +212,31 @@ local espState = {
 	targetEnabled = true, -- was targetEspEnabled
 	targetBillboard = nil, -- was targetEspBillboard
 	targetAlertTime = 0, -- was targetEspAlertTime
+	streamproof = false, -- external overlay mode (companion app draws, capture-excluded)
 	dashEnabled = false, -- Dash CD ESP toggle
 	dash = {}, -- [player] = billboard/fill refs + cooldown state
 	yhwachEnabled = false, -- Yhwach ESP: fixed left-side card per enemy
 	yhwachScale = 0.8, -- Yhwach ESP card scale
 	yhwachExcluded = {}, -- [playerName] = true -> hidden from Yhwach ESP
 	yhwach = { root = nil, cards = {}, builtScale = 0 }, -- Yhwach ESP runtime refs
+	spKey = Enum.KeyCode.RightControl, -- streamproof on/off keybind
+	spNoticeOn = false, -- AutoInfinity notice logically shown (streamproof-aware)
+	spUiCache = nil, -- cached overlay items for the Piggy UI mirror
+	spUiAt = 0, -- last Piggy UI mirror scan (os.clock)
 }
+
+-- Suppress the script's own toast notifications while streamproof is on: they
+-- are rendered by Roblox's core GUI, so they would appear in the capture.
+function espState.notify(title, text, duration)
+	if espState.streamproof then return end
+	pcall(function()
+		game:GetService("StarterGui"):SetCore("SendNotification", {
+			Title = title,
+			Text = text,
+			Duration = duration,
+		})
+	end)
+end
 -- Player PiP (viewport spectator): all of its settings live in one table so the
 -- main chunk does not run out of local registers (Luau caps at 200).
 local pipCfg = {
@@ -931,7 +949,7 @@ tabFrames.esp.Position = UDim2.new(0, 140, 0, 10)
 tabFrames.esp.BackgroundTransparency = 1
 tabFrames.esp.Visible = false
 tabFrames.esp.Parent = bodyFrame
-tabFrames.esp.CanvasSize = UDim2.new(0, 0, 0, 760)
+tabFrames.esp.CanvasSize = UDim2.new(0, 0, 0, 780)
 tabFrames.esp.ScrollBarThickness = 6
 tabFrames.esp.ScrollBarImageColor3 = Color3.fromRGB(80, 80, 95)
 tabFrames.esp.ScrollingDirection = Enum.ScrollingDirection.Y
@@ -1094,6 +1112,9 @@ local function setStatus(msg, color)
 	statusLbl.TextColor3 = color or Color3.fromRGB(140, 200, 140)
 	task.delay(3, function() statusLbl.Text = "" end)
 end
+-- The streamproof code lives in the IIFE after buildSkinTab(), so this local is
+-- not in scope there; expose it through espState (a top-level local).
+espState.setStatus = setStatus
 
 -- ===== SKIN CHANGER =====
 local shirtBox = makeBox("Shirt Texture ID")
@@ -2022,6 +2043,8 @@ function ConfigManager.collectSettings()
 		targetEspEnabled = espState.targetEnabled,
 		targetEspSensitivity = targetEspSensitivity,
 		targetEspRange = targetEspRange,
+		streamproofEnabled = espState.streamproof,
+		streamproofKey = (espState.spKey and espState.spKey.Name) or "None",
 		pipEnabled = pipCfg.enabled,
 		pipAutoturn = pipCfg.autoturn,
 		pipEnemyLock = pipCfg.enemyLock,
@@ -2114,6 +2137,7 @@ function ConfigManager.load(name)
 	if data.counterKey then counterKey = decodeKeybind(data.counterKey, counterKey) end
 	if data.autoInfinityKey then autoInfinityKey = decodeKeybind(data.autoInfinityKey, autoInfinityKey) end
 	if data.toggleUIKey then toggleUIKey = decodeKeybind(data.toggleUIKey, toggleUIKey) end
+	if data.streamproofKey then espState.spKey = decodeKeybind(data.streamproofKey, espState.spKey) end
 	autoBlackFlashEnabled = data.autoBlackFlashEnabled or false
 	autoInfinityEnabled = data.autoInfinityEnabled or false
 	autoInfinityUnlocked = data.autoInfinityUnlocked or false
@@ -2169,6 +2193,7 @@ function ConfigManager.load(name)
 	espState.targetEnabled = data.targetEspEnabled or false
 	targetEspSensitivity = data.targetEspSensitivity or 0.25
 	targetEspRange = data.targetEspRange or 180
+	espState.streamproof = data.streamproofEnabled == true
 	pipCfg.enabled = data.pipEnabled == true
 	pipCfg.autoturn = data.pipAutoturn == true
 	pipCfg.enemyLock = data.pipEnemyLock == true
@@ -2202,6 +2227,11 @@ function ConfigManager.load(name)
 	if settingsRefs.ultEspEnabled then settingsRefs.ultEspEnabled.Set(ultEspEnabled) end
 			if settingsRefs.arrowsEnabled then settingsRefs.arrowsEnabled.Set(arrowsEnabled) end
 			if settingsRefs.moveInputsEnabled then settingsRefs.moveInputsEnabled.Set(espState.inputsEnabled) end
+			if settingsRefs.streamproof then settingsRefs.streamproof.Set(espState.streamproof) end
+			if espState.streamproof and espState.spStart and not espState.spStart() then
+				espState.streamproof = false
+				if settingsRefs.streamproof then settingsRefs.streamproof.Set(false) end
+			end
 			if settingsRefs.autoBlockEnabled then settingsRefs.autoBlockEnabled.Set(autoBlockEnabled) end
 	if settingsRefs.blockTapDelay then settingsRefs.blockTapDelay.Set(blockTapDelay) end
 	if settingsRefs.blockTapDuration then settingsRefs.blockTapDuration.Set(blockTapDuration) end
@@ -2222,6 +2252,7 @@ function ConfigManager.load(name)
 	if settingsRefs.counterKey then settingsRefs.counterKey.Set(counterKey) end
 	if settingsRefs.autoInfinityKey then settingsRefs.autoInfinityKey.Set(autoInfinityKey) end
 	if settingsRefs.toggleUIKey then settingsRefs.toggleUIKey.Set(toggleUIKey) end
+	if settingsRefs.streamproofKey then settingsRefs.streamproofKey.Set(espState.spKey) end
 	if settingsRefs.autoInfinityUnlocked then settingsRefs.autoInfinityUnlocked.Set(autoInfinityUnlocked) end
 	if settingsRefs.autoBlackFlashEnabled then settingsRefs.autoBlackFlashEnabled.Set(autoBlackFlashEnabled) end
 	if settingsRefs.autoPlayEnabled then settingsRefs.autoPlayEnabled.Set(autoPlayEnabled) end
@@ -3611,6 +3642,26 @@ settingsRefs.moveInputsEnabled = createToggle(tabFrames.esp, "Move inputs", 50, 
 	end
 end)
 
+-- ====================== STREAMPROOF (EXTERNAL OVERLAY) ======================
+-- Opt-in: the ESP widgets (Move ESP/inputs, Ult %, Dash CD bars,
+-- target "!", Yhwach cards) are hidden in-game and redrawn by the companion
+-- overlay app on http://127.0.0.1:8765, whose window is excluded from screen
+-- capture. The app must already be running; if it is not, the toggle reverts
+-- to OFF after a few failed pushes instead of leaving the user with no ESP.
+-- The implementation lives at the end of the file (needs the ESP data helpers).
+settingsRefs.streamproof = createToggle(tabFrames.esp, "Streamproof", 714, espState.streamproof, function(state)
+	espState.streamproof = state
+	if state then
+		if not espState.spStart() then
+			espState.streamproof = false
+			if settingsRefs.streamproof then settingsRefs.streamproof.Set(false) end
+			espState.setStatus("Streamproof needs the overlay app", Color3.fromRGB(255, 150, 80))
+		end
+	else
+		espState.spStop(true)
+	end
+end)
+
 -- ====================== PLAYER PIP ======================
 -- ViewportFrame "spectator": mirrors the selected player, the players standing
 -- near them and the static geometry around them into a small draggable window.
@@ -4483,6 +4534,11 @@ end)
 	end))
 
 	applyEnabled = function(state)
+		if state and espState.streamproof then
+			state = false
+			if settingsRefs.pipEnabled then settingsRefs.pipEnabled.Set(false) end
+			espState.setStatus("PiP is off while streamproof is on", Color3.fromRGB(255, 150, 80))
+		end
 		pipCfg.enabled = state and true or false
 		if pipCfg.enabled then
 			if not pipTarget or not pipTarget.Parent then
@@ -5292,6 +5348,7 @@ end))
 -- Rebuild the "counterable moves" notice from currently-spawned enemies.
 local function autoInfinityScanNotice()
 	if not autoInfinityEnabled then
+		espState.spNoticeOn = false
 		autoInfinityNotice.Visible = false
 		return
 	end
@@ -5319,11 +5376,12 @@ local function autoInfinityScanNotice()
 	end
 	if #lines > 0 then
 		autoInfinityNotice.Text = table.concat(lines, "\n")
-		autoInfinityNotice.Visible = true
+		espState.spNoticeOn = true
 	else
 		autoInfinityNotice.Text = ""
-		autoInfinityNotice.Visible = false
+		espState.spNoticeOn = false
 	end
+	autoInfinityNotice.Visible = espState.spNoticeOn and not espState.streamproof
 end
 
 -- keep the notice fresh while AutoInfinity runs (players spawn/change chars)
@@ -5341,6 +5399,7 @@ table.insert(connections, RunService.RenderStepped:Connect(function()
 	end
 	-- auto-hide the notice 3s after it was shown
 	if os.clock() - autoInfinityNoticeShownAt > 3 then
+		espState.spNoticeOn = false
 		if autoInfinityNotice.Visible then autoInfinityNotice.Visible = false end
 		return
 	end
@@ -5562,9 +5621,11 @@ local autoInfinityToggleObj = createToggle(tabFrames.misc, "AutoInfinity (JSON F
     autoInfinityEnabled = state
     if state then
         autoInfinityLoadDatabase()
+        espState.spNoticeOn = false
         autoInfinityNotice.Visible = false
         autoInfinityShowNotice()
     else
+        espState.spNoticeOn = false
         autoInfinityNotice.Visible = false
     end
     updateInfinityLabel()
@@ -5611,6 +5672,12 @@ end)
 
 settingsRefs.toggleUIKey = createKeybind(tabFrames.misc, "Close/Open UI", 1164, toggleUIKey, function(key)
     toggleUIKey = key
+end)
+
+-- Escape hatch: the overlay is click-through, so while streamproof hides the
+-- Piggy UI this bind is the way to drop out and get the real UI back.
+settingsRefs.streamproofKey = createKeybind(tabFrames.misc, "Streamproof Keybind", 1200, espState.spKey, function(key)
+    espState.spKey = key
 end)
 
 -- ====================== CONFIG TAB UI ======================
@@ -6353,30 +6420,14 @@ local function snatchPSCodes()
         local setClipboardFn = setclipboard or toclipboard
         if setClipboardFn then
             pcall(function() setClipboardFn(outputText) end)
-            pcall(function()
-                game:GetService("StarterGui"):SetCore("SendNotification", {
-                    Title = "PS Code Snatcher",
-                    Text = "Snatched " .. tostring(count) .. " codes! Copied to clipboard.",
-                    Duration = 5
-                })
-            end)
+            espState.notify("PS Code Snatcher",
+                "Snatched " .. tostring(count) .. " codes! Copied to clipboard.", 5)
         else
-            pcall(function()
-                game:GetService("StarterGui"):SetCore("SendNotification", {
-                    Title = "PS Code Snatcher",
-                    Text = "Snatched " .. tostring(count) .. " codes! Check console (F9).",
-                    Duration = 5
-                })
-            end)
+            espState.notify("PS Code Snatcher",
+                "Snatched " .. tostring(count) .. " codes! Check console (F9).", 5)
         end
     else
-        pcall(function()
-            game:GetService("StarterGui"):SetCore("SendNotification", {
-                Title = "PS Code Snatcher",
-                Text = "No PS Codes found in the server.",
-                Duration = 5
-            })
-        end)
+        espState.notify("PS Code Snatcher", "No PS Codes found in the server.", 5)
     end
 end
 
@@ -6418,7 +6469,7 @@ local creditsLabel = Instance.new("TextLabel")
 creditsLabel.Size = UDim2.new(1, 0, 0, 20)
 creditsLabel.Position = UDim2.new(0, 0, 0, 1504)
 creditsLabel.BackgroundTransparency = 1
-creditsLabel.Text = "Credits: @ace_rsss & kyoka"
+creditsLabel.Text = "Credits: SPECTRA PIGLINS"
 creditsLabel.TextColor3 = Color3.fromRGB(120, 120, 120)
 creditsLabel.TextSize = 14
 creditsLabel.Font = Enum.Font.Gotham
@@ -6558,6 +6609,8 @@ unloadScript = function()
 		if dbb then dbb:Destroy() end
 	end
 	espState.dash = {}
+	espState.streamproof = false
+	if espState.spStop then pcall(espState.spStop, true) end
 	autoBlackFlashEnabled = false
 	autoPlayEnabled = false
 	autoState.sprintEnabled = false
@@ -8388,13 +8441,8 @@ table.insert(connections, UserInputService.InputBegan:Connect(function(input, gp
 		if autoCounterToggleObj then
 			autoCounterToggleObj.Set(autoCounterEnabled)
 		end
-		pcall(function()
-			game:GetService("StarterGui"):SetCore("SendNotification", {
-				Title = "Auto Counter",
-				Text = "Auto Counter is now " .. (autoCounterEnabled and "Enabled" or "Disabled"),
-				Duration = 2
-			})
-		end)
+		espState.notify("Auto Counter",
+			"Auto Counter is now " .. (autoCounterEnabled and "Enabled" or "Disabled"), 2)
 	end
 
 	-- Toggle auto infinity keybind
@@ -8407,15 +8455,10 @@ table.insert(connections, UserInputService.InputBegan:Connect(function(input, gp
 			autoInfinityToggleObj.Set(autoInfinityEnabled)
 		end
 		updateInfinityLabel()
-		if autoInfinityEnabled then autoInfinityShowNotice() else autoInfinityNotice.Visible = false end
+		if autoInfinityEnabled then autoInfinityShowNotice() else espState.spNoticeOn = false; autoInfinityNotice.Visible = false end
 		autoSaveSettings()
-		pcall(function()
-			game:GetService("StarterGui"):SetCore("SendNotification", {
-				Title = "AutoInfinity",
-				Text = "AutoInfinity is now " .. (autoInfinityEnabled and "Enabled" or "Disabled"),
-				Duration = 2
-			})
-		end)
+		espState.notify("AutoInfinity",
+			"AutoInfinity is now " .. (autoInfinityEnabled and "Enabled" or "Disabled"), 2)
 	end
 
 	-- Triggerbot Move 1 fire request: start trying to fire slot 1.
@@ -8430,13 +8473,8 @@ table.insert(connections, UserInputService.InputBegan:Connect(function(input, gp
 			tbState.req1 = os.clock()
 			tbState.retarget = true -- re-mark whoever is under the crosshair now
 			autoSaveSettings()
-			pcall(function()
-				game:GetService("StarterGui"):SetCore("SendNotification", {
-					Title = "Triggerbot",
-					Text = "Firing move slot " .. tostring(tbState.slot) .. " when clean",
-					Duration = 1.5
-				})
-			end)
+			espState.notify("Triggerbot",
+				"Firing move slot " .. tostring(tbState.slot) .. " when clean", 1.5)
 		end
 	end
 
@@ -8452,13 +8490,8 @@ table.insert(connections, UserInputService.InputBegan:Connect(function(input, gp
 			tbState.req2 = os.clock()
 			tbState.retarget = true -- re-mark whoever is under the crosshair now
 			autoSaveSettings()
-			pcall(function()
-				game:GetService("StarterGui"):SetCore("SendNotification", {
-					Title = "Triggerbot",
-					Text = "Firing move slot " .. tostring(tbState.slot2) .. " when clean",
-					Duration = 1.5
-				})
-			end)
+			espState.notify("Triggerbot",
+				"Firing move slot " .. tostring(tbState.slot2) .. " when clean", 1.5)
 		end
 	end
 
@@ -8472,16 +8505,29 @@ table.insert(connections, UserInputService.InputBegan:Connect(function(input, gp
 	-- Toggle Piggy Hub UI visibility (mainFrame only, keep Counter/Infinity labels)
 	if input.KeyCode == toggleUIKey then
 		uiVisible = not uiVisible
-		if mainFrame then
-			mainFrame.Visible = uiVisible
+		espState.spApplyUi(espState.streamproof)
+		espState.notify("Piggy Hub", uiVisible and "UI Shown" or "UI Hidden", 1.5)
+	end
+
+	-- Streamproof on/off (the overlay is click-through, so this is the only way
+	-- back to the real UI while streamproof is hiding it).
+	if espState.spKey and input.KeyCode == espState.spKey then
+		if espState.streamproof then
+			espState.streamproof = false
+			if settingsRefs.streamproof then settingsRefs.streamproof.Set(false) end
+			espState.spStop(true)
+			espState.setStatus("Streamproof: OFF (keybind)", Color3.fromRGB(255, 150, 80))
+		else
+			espState.streamproof = true
+			if espState.spStart() then
+				if settingsRefs.streamproof then settingsRefs.streamproof.Set(true) end
+				espState.setStatus("Streamproof: ON (keybind)", Color3.fromRGB(80, 255, 80))
+			else
+				espState.streamproof = false
+				espState.setStatus("Streamproof needs the overlay app", Color3.fromRGB(255, 150, 80))
+			end
 		end
-		pcall(function()
-			game:GetService("StarterGui"):SetCore("SendNotification", {
-				Title = "Piggy Hub",
-				Text = uiVisible and "UI Shown" or "UI Hidden",
-				Duration = 1.5
-			})
-		end)
+		pcall(autoSaveSettings)
 	end
 end))
 
@@ -8669,7 +8715,7 @@ table.insert(connections, RunService.RenderStepped:Connect(function()
 					if label.Parent.Adornee ~= head then
 						label.Parent.Adornee = head
 					end
-					label.Parent.Enabled = true
+					label.Parent.Enabled = not espState.streamproof
 					local rawVal = getPlayerCharge(player)
 					local text, color = calculateChargeDisplay(rawVal)
 					label.Text = "[" .. text .. "]"
@@ -8702,7 +8748,7 @@ table.insert(connections, RunService.RenderStepped:Connect(function()
 					if container.Parent.Adornee ~= head then
 						container.Parent.Adornee = head
 					end
-					container.Parent.Enabled = true
+					container.Parent.Enabled = not espState.streamproof
 				else
 					container.Parent.Enabled = false
 				end
@@ -10007,11 +10053,8 @@ tbState.clearRequest = function(idx, msg, silent)
 	autoSaveSettings()
 	if silent then return end
 	pcall(function()
-		game:GetService("StarterGui"):SetCore("SendNotification", {
-			Title = "Triggerbot",
-			Text = msg or ("Move fired (slot " .. ((idx == 2) and tbState.slot2 or tbState.slot) .. ")"),
-			Duration = 2
-		})
+		espState.notify("Triggerbot",
+			msg or ("Move fired (slot " .. ((idx == 2) and tbState.slot2 or tbState.slot) .. ")"), 2)
 	end)
 end
 
@@ -10242,7 +10285,7 @@ end
 		local head = getTriggerHead(markPlayer.Character)
 		if head then
 			if triggerMarkGui.Adornee ~= head then triggerMarkGui.Adornee = head end
-			triggerMarkGui.Enabled = true
+			triggerMarkGui.Enabled = not espState.streamproof
 		else
 			triggerMarkGui.Enabled = false
 		end
@@ -10564,7 +10607,7 @@ table.insert(connections, RunService.RenderStepped:Connect(function()
 				return
 			end
 			if entry.billboard.Adornee ~= head then entry.billboard.Adornee = head end
-			entry.billboard.Enabled = true
+			entry.billboard.Enabled = not espState.streamproof
 			local root = char:FindFirstChild("HumanoidRootPart")
 			if not root then return end
 			-- Fresh life: the dash is available again, drop any stale burst/cooldown.
@@ -10742,6 +10785,7 @@ end
 
 		if espState.targetBillboard and espState.targetBillboard.Parent then
 			espState.targetBillboard.Adornee = head
+			espState.targetBillboard.Enabled = not espState.streamproof
 			if targetEspScale then
 				targetEspScale.Scale = 0
 				TweenService:Create(targetEspScale, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = 1}):Play()
@@ -10759,6 +10803,7 @@ end
 		Billboard.StudsOffset = Vector3.new(0, 3.5, 0)
 		Billboard.AlwaysOnTop = true
 		Billboard.Adornee = head
+		Billboard.Enabled = not espState.streamproof
 		Billboard.Parent = parentGui
 
 		local scale = Instance.new("UIScale")
@@ -10962,6 +11007,564 @@ end
 		end)
 	end
 end)()
+
+-- ====================== STREAMPROOF EXTERNAL REDRAW ======================
+-- Implementation lives at the end of the file so it can use the ESP data
+-- helpers (getPlayerCooldowns / getPlayerCharge / calculateChargeDisplay) and
+-- the Yhwach card tree. Only runs while espState.streamproof is true.
+espState.spUrl = "http://127.0.0.1:8765/state"
+espState.spRequest = (syn and syn.request) or (http and http.request) or http_request
+	or (fluxus and fluxus.request) or (krnl and krnl.request) or request
+espState.spThread = nil
+
+espState.spPost = function(body)
+	if not espState.spRequest then return false end
+	local ok, res = pcall(espState.spRequest, {
+		Url = espState.spUrl,
+		Method = "POST",
+		Headers = { ["Content-Type"] = "application/json" },
+		Body = body,
+	})
+	if not ok then return false end
+	if type(res) == "string" then return true end
+	if type(res) == "table" then
+		local code = tonumber(res.StatusCode or res.status or res.Status)
+		return code == 200 or res.Success == true
+	end
+	return false
+end
+
+espState.spHex = function(c)
+	local function ch(v)
+		v = math.clamp(v or 0, 0, 1)
+		return string.format("%02x", math.floor(v * 255 + 0.5))
+	end
+	return "#" .. ch(c.R) .. ch(c.G) .. ch(c.B)
+end
+
+espState.spGradColor = function(o)
+	local g = o:FindFirstChildOfClass("UIGradient")
+	if g and g.Color then
+		local k = g.Color.Keypoints
+		if k and k[1] then return k[1].Value end
+	end
+	return o.BackgroundColor3
+end
+
+espState.spRadius = function(o)
+	local c = o:FindFirstChildOfClass("UICorner")
+	if not c then return nil end
+	local cr = c.CornerRadius
+	local px = (cr.Offset or 0) + math.min(o.AbsoluteSize.X, o.AbsoluteSize.Y) * (cr.Scale or 0)
+	if px < 1 then return nil end
+	return math.floor(px + 0.5)
+end
+
+espState.spTextSize = function(lbl)
+	local sz = lbl.TextSize
+	if lbl.TextScaled then
+		local con = lbl:FindFirstChildOfClass("UITextSizeConstraint")
+		local maxS = con and con.MaxTextSize or 22
+		local minS = con and con.MinTextSize or 6
+		local s = math.min(maxS, lbl.AbsoluteSize.Y * 0.62)
+		local n = math.max(1, #lbl.Text)
+		s = math.min(s, (lbl.AbsoluteSize.X * 0.95) / (n * 0.56))
+		sz = math.clamp(s, minS, maxS)
+	end
+	return math.max(1, math.floor(sz + 0.5))
+end
+
+espState.spAlign = function(x)
+	if x == Enum.TextXAlignment.Center then return "center" end
+	if x == Enum.TextXAlignment.Right then return "right" end
+	return "left"
+end
+
+espState.spVAlign = function(y)
+	if y == Enum.TextYAlignment.Center then return "center" end
+	if y == Enum.TextYAlignment.Bottom then return "bottom" end
+	return "top"
+end
+
+-- Intersect a GUI rect with every ClipsDescendants ancestor (dash bars, bars
+-- inside cards) so clipped fills come out at the right size.
+espState.spClip = function(o, x, y, w, h)
+	local p = o.Parent
+	while p and p ~= parentGui and p ~= screenGui and p ~= espState.yhwach.root do
+		if p:IsA("GuiObject") and p.ClipsDescendants then
+			local px, py = p.AbsolutePosition.X, p.AbsolutePosition.Y
+			local pw, ph = p.AbsoluteSize.X, p.AbsoluteSize.Y
+			local x2, y2 = math.min(x + w, px + pw), math.min(y + h, py + ph)
+			x, y = math.max(x, px), math.max(y, py)
+			w, h = x2 - x, y2 - y
+			if w <= 0.5 or h <= 0.5 then return nil end
+		end
+		p = p.Parent
+	end
+	return x, y, w, h
+end
+
+-- Approximate on-screen height (px) of a character around `pos`. Used to keep
+-- billboard-style widgets proportional to the player instead of fixed pixels.
+espState.spProjHeight = function(cam, pos)
+	local top = cam:WorldToViewportPoint(pos + Vector3.new(0, 2.4, 0))
+	local bot = cam:WorldToViewportPoint(pos - Vector3.new(0, 2.6, 0))
+	if top.Z > 0 and bot.Z > 0 then
+		return math.max(1, bot.Y - top.Y)
+	end
+	return 60
+end
+
+-- Emit one GUI object (background + text) as overlay primitives. Used by the
+-- Yhwach mirror and by the streamproofed Piggy UI / side labels / AI notice.
+-- The object's own Visible flag is ignored so an explicitly hidden root still
+-- mirrors (its descendants are the ones that must be visible).
+espState.spEmitGui = function(o, items)
+	if not o:IsA("GuiObject") then return end
+	local ap, as = o.AbsolutePosition, o.AbsoluteSize
+	if as.X <= 0.5 or as.Y <= 0.5 then return end
+	-- AbsolutePosition is relative to the GUI-inset space (topbar excluded),
+	-- while the ESP primitives use viewport/screen coordinates. Adding the inset
+	-- makes the mirrored UI land exactly on top of where Roblox renders it.
+	local inset = espState.spInset
+	if not inset then
+		local okInset, v = pcall(function() return GuiService:GetGuiInset() end)
+		inset = (okInset and v) or Vector2.new(0, 0)
+		espState.spInset = inset
+	end
+	if o.BackgroundTransparency < 0.99 then
+		local x, y, w, h = espState.spClip(o, ap.X, ap.Y, as.X, as.Y)
+		if x then
+			local it = {
+				t = "r", x = math.floor(x + inset.X), y = math.floor(y + inset.Y),
+				w = math.floor(w), h = math.floor(h),
+				fill = espState.spHex(espState.spGradColor(o)),
+				a = math.max(0, 1 - o.BackgroundTransparency),
+				r = espState.spRadius(o),
+			}
+			if o.Rotation ~= 0 then it.rot = o.Rotation end
+			local st = o:FindFirstChildOfClass("UIStroke")
+			if st and st.Transparency < 0.99 then
+				it.stroke = espState.spHex(st.Color)
+				it.sa = math.max(0, 1 - st.Transparency)
+				it.sw = st.Thickness
+			end
+			items[#items + 1] = it
+		end
+	end
+	if (o:IsA("TextLabel") or o:IsA("TextButton") or o:IsA("TextBox"))
+		and o.Text ~= "" and o.TextTransparency < 0.99 then
+		local x, y, w, h = espState.spClip(o, ap.X, ap.Y, as.X, as.Y)
+		if x then
+			items[#items + 1] = {
+				t = "t", x = math.floor(x + inset.X), y = math.floor(y + inset.Y),
+				w = math.floor(w), h = math.floor(h),
+				text = o.Text, color = espState.spHex(o.TextColor3),
+				a = math.max(0, 1 - o.TextTransparency),
+				size = espState.spTextSize(o),
+				align = espState.spAlign(o.TextXAlignment),
+				valign = espState.spVAlign(o.TextYAlignment),
+				wrap = o.TextWrapped or nil,
+			}
+		end
+	end
+end
+
+-- Walk a hidden GUI tree and emit rect/text primitives in draw order. The root
+-- itself is skipped (call spEmitGui on it separately when it must be drawn);
+-- its Visible flag is ignored so a tree hidden for streamproof still mirrors.
+espState.spScanGui = function(root, items)
+	for _, o in ipairs(root:GetDescendants()) do
+		local vis = true
+		local a = o
+		while a and a ~= root do
+			if a:IsA("GuiObject") and not a.Visible then vis = false break end
+			a = a.Parent
+		end
+		if vis then espState.spEmitGui(o, items) end
+	end
+end
+
+-- Streamproof transparency wrapper. A full-screen CanvasGroup lets us set
+-- GroupTransparency = 1: every descendant stops rendering (so it never reaches
+-- the capture) while the real GuiObjects stay in place and keep receiving
+-- clicks. The overlay mirrors the real tree, so the mirrored controls work.
+-- Created only while streamproofing so normal play never pays for it.
+espState.spAttachGroup = function()
+	if espState.spGroup then return true end
+	local ok, grp = pcall(Instance.new, "CanvasGroup")
+	if not (ok and type(grp) == "userdata" and grp.ClassName == "CanvasGroup") then
+		return false
+	end
+	-- CanvasGroup transparency is only honoured when the ancestor ScreenGui
+	-- uses Sibling ZIndexBehavior. Runtime-created ScreenGuis default to Global
+	-- on some clients, which silently keeps the real UI visible. The real UI is
+	-- hidden while streaming anyway, so the temporary switch is invisible to us.
+	espState.spOldZI = screenGui.ZIndexBehavior
+	if screenGui.ZIndexBehavior ~= Enum.ZIndexBehavior.Sibling then
+		pcall(function() screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling end)
+	end
+	espState.spInset = nil
+	grp.Name = "PiggySPGroup"
+	grp.Size = UDim2.new(1, 0, 1, 0)
+	grp.Position = UDim2.new(0, 0, 0, 0)
+	grp.BackgroundTransparency = 1
+	grp.BorderSizePixel = 0
+	grp.GroupTransparency = 1
+	grp.ZIndex = 0
+	grp.Parent = screenGui
+	for _, o in ipairs({ mainFrame, counterLabel, infinityLabel, autoInfinityNotice }) do
+		if o then o.Parent = grp end
+	end
+	espState.spGroup = grp
+	return true
+end
+
+espState.spDetachGroup = function()
+	local grp = espState.spGroup
+	if not grp then return end
+	espState.spGroup = nil
+	for _, o in ipairs({ mainFrame, counterLabel, infinityLabel, autoInfinityNotice }) do
+		if o and o.Parent == grp then
+			pcall(function() o.Parent = screenGui end)
+		end
+	end
+	pcall(function() grp:Destroy() end)
+	if espState.spOldZI then
+		pcall(function() screenGui.ZIndexBehavior = espState.spOldZI end)
+		espState.spOldZI = nil
+	end
+end
+
+-- Apply the real UI side of streamproof.
+espState.spApplyUi = function(on)
+	if on then
+		if not espState.spGroup then espState.spAttachGroup() end
+		if espState.spGroup then
+			espState.spGroup.GroupTransparency = 1
+			if mainFrame then mainFrame.Visible = uiVisible end
+		else
+			-- No CanvasGroup on this client: fall back to hiding the UI.
+			-- It is still mirrored, but the mirrored controls cannot be clicked.
+			if mainFrame then mainFrame.Visible = false end
+			if counterLabel then counterLabel.Visible = false end
+			if infinityLabel then infinityLabel.Visible = false end
+			if autoInfinityNotice then autoInfinityNotice.Visible = false end
+		end
+	else
+		espState.spDetachGroup()
+		if mainFrame then mainFrame.Visible = uiVisible end
+		if counterLabel then counterLabel.Visible = true end
+		if infinityLabel then infinityLabel.Visible = true end
+		if autoInfinityNotice then
+			autoInfinityNotice.Visible = espState.spNoticeOn == true
+		end
+	end
+	-- Force the next pusher tick to rescan the UI so show/hide is immediate.
+	espState.spUiAt = 0
+	if on then
+		if triggerMarkGui then triggerMarkGui.Enabled = false end
+		-- PiP is a live viewport window the overlay cannot mirror, so force it
+		-- off while streamproofing.
+		if pipCfg and pipCfg.setEnabled and pipCfg.enabled then
+			pcall(pipCfg.setEnabled, false)
+		end
+	end
+end
+
+espState.spRestore = function()
+	local yroot = espState.yhwach and espState.yhwach.root
+	if yroot and yroot.Parent then yroot.Visible = true end
+	local tb = espState.targetBillboard
+	if tb and tb.Parent then pcall(function() tb.Enabled = true end) end
+	espState.spApplyUi(false)
+end
+
+espState.spStop = function(pushClear)
+	local th = espState.spThread
+	espState.spThread = nil
+	if th and th ~= coroutine.running() then pcall(task.cancel, th) end
+	-- A background POST may still be in flight. Let it finish before clearing,
+	-- otherwise its stale "streamproof" payload would land after the clear and
+	-- leave ghost widgets on the overlay until the stale guard kicks in.
+	local deadline = os.clock() + 0.5
+	while espState.spSending and os.clock() < deadline do task.wait(0.01) end
+	pcall(espState.spRestore)
+	if pushClear then
+		pcall(espState.spPost, '{"streamproof":false,"items":[],"ui":[]}')
+	end
+end
+
+espState.spStart = function()
+	espState.spStop(false)
+	if not espState.spRequest then return false end
+	espState.spApplyUi(true)
+	espState.spUiAt = 0
+	espState.setStatus(espState.spGroup and "Streamproof: ON (mirrored UI is clickable)"
+		or "Streamproof: ON (no CanvasGroup: UI not clickable)",
+		espState.spGroup and Color3.fromRGB(80, 255, 120) or Color3.fromRGB(255, 150, 80))
+	warn(espState.spGroup
+		and ("[Streamproof] ON - CanvasGroup active, "
+			.. #(espState.spGroup:GetChildren()) .. " nodes, ZIndex="
+			.. tostring(screenGui.ZIndexBehavior) .. " (mirrored UI clickable)")
+		or "[Streamproof] ON - no CanvasGroup (UI not clickable)")
+	espState.spThread = task.spawn(function()
+		local fails = 0
+		local sending = false
+		local uiDirty = true
+		local function revert(msg)
+			espState.streamproof = false
+			if settingsRefs.streamproof then settingsRefs.streamproof.Set(false) end
+			espState.setStatus(msg, Color3.fromRGB(255, 150, 80))
+			warn("[Streamproof] " .. msg)
+			pcall(autoSaveSettings)
+		end
+		while espState.streamproof do
+			local okTick = pcall(function()
+				local cam = workspace.CurrentCamera
+				local vp = (cam and cam.ViewportSize) or Vector2.new(1920, 1080)
+				local right = cam and cam.CFrame.RightVector or Vector3.new(1, 0, 0)
+				local items = {}
+
+				-- 2) Move ESP / Move inputs: cooldown rows right of the head
+				if cam and (espState.moveEnabled or espState.inputsEnabled) then
+					for _, plr in ipairs(Players:GetPlayers()) do
+						if plr ~= LocalPlayer then
+							local char = plr.Character
+							local head = char and char:FindFirstChild("Head")
+							local hum = char and char:FindFirstChildOfClass("Humanoid")
+							if head and hum and hum.Health > 0 then
+								local p = cam:WorldToViewportPoint(head.Position + right * 3.4)
+								if p.Z > 0 then
+									local cds = getPlayerCooldowns(plr)
+									local n = #cds
+									if n > 0 then
+										-- Stud-proportional sizing: a distant player gets a
+										-- proportionally smaller list instead of a fixed
+										-- 122x17 block that dwarfs them.
+										local ppStud = espState.spProjHeight(cam, head.Position) / 5
+										local rowH = math.clamp(math.floor(0.9 * ppStud + 0.5), 10, 36)
+										local rowW = math.clamp(math.floor(1.1 * espState.moveSize * ppStud + 0.5), 48, 300)
+										local left = p.X - rowW / 2
+										local top = p.Y - (n * rowH) / 2
+										local now = os.clock()
+										for i, cd in ipairs(cds) do
+											local y = top + (i - 1) * rowH
+											local flash = cdState.flashTimes[plr.Name .. "_" .. cd.Name]
+											local fill, tcol
+											if flash and now - flash < 0.15 then
+												fill, tcol = "#ffffff", "#000000"
+											elseif cd.IsReady then
+												fill, tcol = "#2ed23c", "#ffffff"
+											else
+												fill, tcol = "#d92b28", "#ffffff"
+											end
+											local label = cd.Name
+											if not cd.IsReady then
+												label = label .. "  " .. string.format("%.0f", cd.Remaining)
+											end
+											local text = i .. " " .. label
+											local fs = math.clamp(math.floor(math.min(rowH * 0.5, (rowW - 6) / (math.max(1, #text) * 0.55)) + 0.5), 8, 20)
+											items[#items + 1] = {
+												t = "r", x = math.floor(left), y = math.floor(y),
+												w = rowW, h = rowH - 1, fill = fill, a = 0.9, r = 3,
+											}
+											items[#items + 1] = {
+												t = "t", x = math.floor(left + 3), y = math.floor(y),
+												w = rowW - 6, h = rowH - 1,
+												text = text, color = tcol,
+												size = fs, align = "left", valign = "center",
+											}
+										end
+									end
+								end
+							end
+						end
+					end
+				end
+
+				-- 3) Ult ESP: charge % left of the head
+				if cam and ultEspEnabled then
+					for _, plr in ipairs(Players:GetPlayers()) do
+						if plr ~= LocalPlayer then
+							local char = plr.Character
+							local head = char and char:FindFirstChild("Head")
+							local hum = char and char:FindFirstChildOfClass("Humanoid")
+							if head and hum and hum.Health > 0 then
+								local off = espState.ultSize * 0.25 + 2.65
+								local p = cam:WorldToViewportPoint(head.Position - right * off)
+								if p.Z > 0 then
+									local txt, col = calculateChargeDisplay(getPlayerCharge(plr))
+									local hPx = espState.spProjHeight(cam, head.Position)
+									local sz = math.clamp(math.floor(0.18 * hPx + 0.5), 10, 44)
+									local wpx = math.clamp(math.floor(0.6 * hPx + 0.5), 36, 220)
+									items[#items + 1] = {
+										t = "t", x = math.floor(p.X - wpx / 2), y = math.floor(p.Y - sz * 0.7),
+										w = wpx, h = math.floor(sz * 1.4),
+										text = "[" .. txt .. "]", color = espState.spHex(col),
+										size = sz, align = "center", valign = "center",
+									}
+								end
+							end
+						end
+					end
+				end
+
+				-- 4) Dash CD bars: green fill = dash ready
+				if cam and espState.dashEnabled then
+					for _, entry in pairs(espState.dash) do
+						local bb = entry and entry.billboard
+						local head = bb and bb.Adornee
+						if head and head.Parent then
+							local p = cam:WorldToViewportPoint(head.Position - right * 1.6)
+							if p.Z > 0 then
+								local frac = 1
+								if entry.clip then frac = entry.clip.Size.Y.Scale end
+								frac = math.clamp(frac, 0, 1)
+								local hPx = espState.spProjHeight(cam, head.Position)
+								local bw = math.clamp(math.floor(0.065 * hPx + 0.5), 3, 16)
+								local bh = math.clamp(math.floor(0.37 * hPx + 0.5), 12, 100)
+								local bx, by = math.floor(p.X - bw / 2), math.floor(p.Y - bh / 2)
+								items[#items + 1] = {
+									t = "r", x = bx, y = by, w = bw, h = bh,
+									fill = "#26262a", a = 1, r = 2,
+								}
+								local fh = math.floor(bh * frac + 0.5)
+								if fh > 0 then
+									items[#items + 1] = {
+										t = "r", x = bx, y = by + bh - fh, w = bw, h = fh,
+										fill = frac >= 0.999 and "#32dc3c" or "#e04a3c", a = 1, r = 2,
+									}
+								end
+							end
+						end
+					end
+				end
+
+				-- 5) Target ESP alert ("!" over our own head)
+				local tb = espState.targetBillboard
+				if tb and tb.Parent then
+					tb.Enabled = false
+					local ad = tb.Adornee
+					if ad and cam then
+						local p = cam:WorldToViewportPoint(ad.Position + Vector3.new(0, 3.5, 0))
+						if p.Z > 0 then
+							items[#items + 1] = {
+								t = "t", x = math.floor(p.X - 25), y = math.floor(p.Y - 30),
+								w = 50, h = 46, text = "!", color = "#ff3232",
+								size = 40, align = "center", valign = "center",
+							}
+						end
+					end
+				end
+
+				-- 6) Yhwach cards: mirror the real (hidden) card tree
+				local yroot = espState.yhwach and espState.yhwach.root
+				if yroot and yroot.Parent then
+					yroot.Visible = false
+					espState.spScanGui(yroot, items)
+				end
+
+				-- 7) Triggerbot target mark: the real billboard is hidden while
+				-- streamproofing, so redraw the same green diamond at its
+				-- adorned head. Adornee persists after clearing, so gate on the
+				-- live markPlayer flag.
+				if espState.streamproof and cam and triggerMarkGui
+					and tbState.markPlayer and tbState.markPlayer.Character then
+					local ad = triggerMarkGui.Adornee
+					if ad and ad.Parent then
+						local p = cam:WorldToViewportPoint(ad.Position + Vector3.new(0, 2.5, 0))
+						if p.Z > 0 then
+							items[#items + 1] = {
+								t = "r", x = math.floor(p.X - 7), y = math.floor(p.Y - 7),
+								w = 14, h = 14, fill = "#50ff8c", a = 1, r = 3,
+								stroke = "#000000", sa = 1, sw = 1, rot = 45,
+							}
+						end
+					end
+				end
+
+				-- 8) Streamproofed Piggy UI: main window, side labels, AI notice.
+				-- Scanned periodically and cached; sent only when it changed so
+				-- the per-frame payload stays small. Refresh faster while the
+				-- cursor is over the menu so clicks feel responsive.
+				local uiRate = 0.5
+				if mainFrame and uiVisible then
+					local mp = UserInputService:GetMouseLocation()
+					local ap, as = mainFrame.AbsolutePosition, mainFrame.AbsoluteSize
+					if mp.X >= ap.X - 48 and mp.X <= ap.X + as.X + 48
+						and mp.Y >= ap.Y - 48 and mp.Y <= ap.Y + as.Y + 48 then
+						uiRate = 0.1
+					end
+				end
+				local uiNow = os.clock()
+				if uiNow - espState.spUiAt >= uiRate then
+					espState.spUiAt = uiNow
+					local ui = {}
+					if mainFrame and uiVisible then
+						espState.spEmitGui(mainFrame, ui)
+						espState.spScanGui(mainFrame, ui)
+					end
+					if counterLabel then espState.spEmitGui(counterLabel, ui) end
+					if infinityLabel then espState.spEmitGui(infinityLabel, ui) end
+					if espState.spNoticeOn and autoInfinityNotice then
+						espState.spEmitGui(autoInfinityNotice, ui)
+					end
+					espState.spUiCache = ui
+					uiDirty = true
+				end
+
+				local okEnc, body = pcall(function()
+					return HttpService:JSONEncode({
+						viewport = { w = math.floor(vp.X), h = math.floor(vp.Y) },
+						streamproof = true,
+						items = items,
+						ui = uiDirty and espState.spUiCache or nil,
+					})
+				end)
+				if not okEnc then
+					fails = fails + 1
+				elseif not sending then
+					-- Send off-thread: request() yields for 10-30 ms, which used to
+					-- pace the whole loop. Skip this frame instead of queueing.
+					uiDirty = false
+					sending = true
+					espState.spSending = true
+					local payload = body
+					local okSpawn = pcall(task.spawn, function()
+						local okCall, okRes = pcall(espState.spPost, payload)
+						sending = false
+						espState.spSending = false
+						if okCall and okRes then
+							fails = 0
+						else
+							fails = fails + 1
+							if fails >= 3 then revert("Streamproof: overlay app not running") end
+						end
+					end)
+					if not okSpawn then
+						sending = false
+						espState.spSending = false
+						fails = fails + 1
+					end
+				end
+			end)
+			if not okTick then fails = fails + 1 end
+			if fails >= 3 then
+				revert("Streamproof: overlay app not running")
+				break
+			end
+			task.wait(1 / 60)
+		end
+		espState.spThread = nil
+		-- Don't let the clear message overtake an in-flight frame.
+		local deadline = os.clock() + 0.5
+		while espState.spSending and os.clock() < deadline do task.wait(0.01) end
+		pcall(espState.spRestore)
+		pcall(espState.spPost, '{"streamproof":false,"items":[],"ui":[]}')
+	end)
+	return true
+end
 
 -- Apply file-based autoload config
 ConfigManager.load("autoload")
