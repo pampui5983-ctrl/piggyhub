@@ -798,7 +798,7 @@ local function refreshLockIndicator()
 		if lockIndicator.Adornee ~= torso then
 			lockIndicator.Adornee = torso
 		end
-		lockIndicator.Enabled = true
+		lockIndicator.Enabled = not espState.streamproof
 	else
 		lockIndicator.Enabled = false
 		lockIndicator.Adornee = nil
@@ -962,7 +962,7 @@ tabFrames.misc.Position = UDim2.new(0, 140, 0, 10)
 tabFrames.misc.BackgroundTransparency = 1
 tabFrames.misc.Visible = false
 tabFrames.misc.Parent = bodyFrame
-tabFrames.misc.CanvasSize = UDim2.new(0, 0, 0, 1552)
+tabFrames.misc.CanvasSize = UDim2.new(0, 0, 0, 1622)
 tabFrames.misc.ScrollBarThickness = 6
 tabFrames.misc.ScrollBarImageColor3 = Color3.fromRGB(80, 80, 95)
 tabFrames.misc.ScrollingDirection = Enum.ScrollingDirection.Y
@@ -5810,7 +5810,7 @@ if oldTB then oldTB:Destroy() end
 local tbContainer = Instance.new("Frame")
 tbContainer.Name = "TargetBanContainer"
 tbContainer.Size = UDim2.new(1, 0, 0, 186)
-tbContainer.Position = UDim2.new(0, 0, 0, 1166)
+tbContainer.Position = UDim2.new(0, 0, 0, 1236)
 tbContainer.BackgroundTransparency = 1
 tbContainer.ClipsDescendants = false
 tbContainer.Parent = tabFrames.misc
@@ -6232,7 +6232,7 @@ end))
 -- PS Code Snatch Button
 local snatchBtn = Instance.new("TextButton")
 snatchBtn.Size = UDim2.new(1, 0, 0, 32)
-snatchBtn.Position = UDim2.new(0, 0, 0, 1396)
+snatchBtn.Position = UDim2.new(0, 0, 0, 1466)
 snatchBtn.BackgroundColor3 = Color3.fromRGB(115, 95, 230) -- Purple theme
 snatchBtn.Text = "PS Code Snatch"
 snatchBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -6244,7 +6244,7 @@ local snatchCorner = Instance.new("UICorner") snatchCorner.CornerRadius = UDim.n
 -- Test Hold Block button (holds the script block key until repressed; for triggerbot testing)
 local testHoldBtn = Instance.new("TextButton")
 testHoldBtn.Size = UDim2.new(1, 0, 0, 32)
-testHoldBtn.Position = UDim2.new(0, 0, 0, 1432)
+testHoldBtn.Position = UDim2.new(0, 0, 0, 1502)
 testHoldBtn.BackgroundColor3 = Color3.fromRGB(115, 95, 230) -- Purple theme
 testHoldBtn.Text = "Hold Block (Test)"
 testHoldBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -6437,7 +6437,7 @@ end)
 
 local nanamiBtn = Instance.new("TextButton")
 nanamiBtn.Size = UDim2.new(1, 0, 0, 32)
-nanamiBtn.Position = UDim2.new(0, 0, 0, 1360)
+nanamiBtn.Position = UDim2.new(0, 0, 0, 1430)
 nanamiBtn.BackgroundColor3 = Color3.fromRGB(115, 95, 230) -- Purple theme
 nanamiBtn.Text = "Auto Nanami"
 nanamiBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -6453,7 +6453,7 @@ end)
 -- Unload button inside Misc tab
 local unloadBtn = Instance.new("TextButton")
 unloadBtn.Size = UDim2.new(1, 0, 0, 32)
-unloadBtn.Position = UDim2.new(0, 0, 0, 1468)
+unloadBtn.Position = UDim2.new(0, 0, 0, 1538)
 unloadBtn.BackgroundColor3 = Color3.fromRGB(240, 80, 80)
 unloadBtn.Text = "Unload UI"
 unloadBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -6467,7 +6467,7 @@ end)
 
 local creditsLabel = Instance.new("TextLabel")
 creditsLabel.Size = UDim2.new(1, 0, 0, 20)
-creditsLabel.Position = UDim2.new(0, 0, 0, 1504)
+creditsLabel.Position = UDim2.new(0, 0, 0, 1574)
 creditsLabel.BackgroundTransparency = 1
 creditsLabel.Text = "Credits: SPECTRA PIGLINS"
 creditsLabel.TextColor3 = Color3.fromRGB(120, 120, 120)
@@ -7141,7 +7141,9 @@ local function getArrow()
 	frame.Size = UDim2.new(0, 40, 0, 40)
 	frame.BackgroundTransparency = 1
 	frame.Visible = false
-	frame.Parent = screenGui
+	-- While streamproofing, new arrow frames must join the transparency group
+	-- (so they never reach the capture) instead of the raw ScreenGui.
+	frame.Parent = espState.spGroup or screenGui
 
 	local arrowLabel = Instance.new("TextLabel")
 	arrowLabel.Size = UDim2.new(1,0,1,0)
@@ -7215,6 +7217,13 @@ local function updateArrows()
 		)
 
 		arrow.Frame.Position = UDim2.new(0, edgePos.X - 20, 0, edgePos.Y - 20)
+	end
+	-- Fallback for clients without CanvasGroup support: the group cannot hide
+	-- the frames, so suppress them entirely while streamproofing.
+	if espState.streamproof and not espState.spGroup then
+		for _, arrow in ipairs(cdState.arrowPool) do
+			arrow.Frame.Visible = false
+		end
 	end
 end
 
@@ -11156,7 +11165,7 @@ espState.spEmitGui = function(o, items)
 		and o.Text ~= "" and o.TextTransparency < 0.99 then
 		local x, y, w, h = espState.spClip(o, ap.X, ap.Y, as.X, as.Y)
 		if x then
-			items[#items + 1] = {
+			local it = {
 				t = "t", x = math.floor(x + inset.X), y = math.floor(y + inset.Y),
 				w = math.floor(w), h = math.floor(h),
 				text = o.Text, color = espState.spHex(o.TextColor3),
@@ -11166,6 +11175,10 @@ espState.spEmitGui = function(o, items)
 				valign = espState.spVAlign(o.TextYAlignment),
 				wrap = o.TextWrapped or nil,
 			}
+			-- Off-screen arrow glyphs rotate; carry that over so the overlay
+			-- points the same way the real label did.
+			if o.Rotation ~= 0 then it.rot = o.Rotation end
+			items[#items + 1] = it
 		end
 	end
 end
@@ -11216,6 +11229,12 @@ espState.spAttachGroup = function()
 	for _, o in ipairs({ mainFrame, counterLabel, infinityLabel, autoInfinityNotice }) do
 		if o then o.Parent = grp end
 	end
+	-- Off-screen arrows are ScreenGui children too; move them in so the group
+	-- transparency hides them from the capture (the pusher mirrors the active
+	-- ones with their rotation).
+	for _, arrow in ipairs(cdState.arrowPool or {}) do
+		if arrow.Frame and arrow.Frame.Parent then arrow.Frame.Parent = grp end
+	end
 	espState.spGroup = grp
 	return true
 end
@@ -11227,6 +11246,12 @@ espState.spDetachGroup = function()
 	for _, o in ipairs({ mainFrame, counterLabel, infinityLabel, autoInfinityNotice }) do
 		if o and o.Parent == grp then
 			pcall(function() o.Parent = screenGui end)
+		end
+	end
+	-- Arrows were moved into the group on attach; rescue them before Destroy.
+	for _, arrow in ipairs(cdState.arrowPool or {}) do
+		if arrow.Frame and arrow.Frame.Parent == grp then
+			pcall(function() arrow.Frame.Parent = screenGui end)
 		end
 	end
 	pcall(function() grp:Destroy() end)
@@ -11264,6 +11289,9 @@ espState.spApplyUi = function(on)
 	espState.spUiAt = 0
 	if on then
 		if triggerMarkGui then triggerMarkGui.Enabled = false end
+		-- Lock ring is a world-space BillboardGui the CanvasGroup cannot cover,
+		-- so hide it and let the pusher redraw it.
+		if lockIndicator then lockIndicator.Enabled = false end
 		-- PiP is a live viewport window the overlay cannot mirror, so force it
 		-- off while streamproofing.
 		if pipCfg and pipCfg.setEnabled and pipCfg.enabled then
@@ -11312,6 +11340,13 @@ espState.spStart = function()
 		local fails = 0
 		local sending = false
 		local uiDirty = true
+		-- Approximate Roblox TextScaled: fit the font inside the label box.
+		local function fitText(txt, w, h)
+			local n = math.max(1, #tostring(txt))
+			local s = math.min(22, math.max(1, h) * 0.62,
+				math.max(1, w) * 0.95 / (n * 0.56))
+			return math.max(1, math.floor(s + 0.5))
+		end
 		local function revert(msg)
 			espState.streamproof = false
 			if settingsRefs.streamproof then settingsRefs.streamproof.Set(false) end
@@ -11326,55 +11361,93 @@ espState.spStart = function()
 				local right = cam and cam.CFrame.RightVector or Vector3.new(1, 0, 0)
 				local items = {}
 
-				-- 2) Move ESP / Move inputs: cooldown rows right of the head
+				-- 2) Move ESP / Move inputs: mirror the real BillboardGui 1:1.
+				--    Real: Size = (moveSize x 7.2) studs, StudsOffset = (3.4,0,0),
+				--    rows = 0.227*H with 0.03*H gaps, laid out from the box top.
+				--    Matching it exactly keeps far-range rows off the player body
+				--    (the old fixed 48 px minimum width drifted left over them).
 				if cam and (espState.moveEnabled or espState.inputsEnabled) then
+					local up, look = cam.CFrame.UpVector, cam.CFrame.LookVector
 					for _, plr in ipairs(Players:GetPlayers()) do
 						if plr ~= LocalPlayer then
 							local char = plr.Character
 							local head = char and char:FindFirstChild("Head")
 							local hum = char and char:FindFirstChildOfClass("Humanoid")
 							if head and hum and hum.Health > 0 then
-								local p = cam:WorldToViewportPoint(head.Position + right * 3.4)
-								if p.Z > 0 then
-									local cds = getPlayerCooldowns(plr)
-									local n = #cds
-									if n > 0 then
-										-- Stud-proportional sizing: a distant player gets a
-										-- proportionally smaller list instead of a fixed
-										-- 122x17 block that dwarfs them.
+								local cds = getPlayerCooldowns(plr)
+								if #cds > 0 then
+									local cont = cdState.move[plr]
+									local bb = cont and cont.Parent
+									local so = (bb and bb.StudsOffset) or Vector3.new(3.4, 0, 0)
+									local bwStuds = (bb and bb.Size.X.Scale) or espState.moveSize
+									local bhStuds = (bb and bb.Size.Y.Scale) or 7.2
+									if bwStuds <= 0 then bwStuds = espState.moveSize end
+									if bhStuds <= 0 then bhStuds = 7.2 end
+									local p = cam:WorldToViewportPoint(
+										head.Position + right * so.X + up * so.Y + look * so.Z)
+									if p.Z > 0 then
 										local ppStud = espState.spProjHeight(cam, head.Position) / 5
-										local rowH = math.clamp(math.floor(0.9 * ppStud + 0.5), 10, 36)
-										local rowW = math.clamp(math.floor(1.1 * espState.moveSize * ppStud + 0.5), 48, 300)
-										local left = p.X - rowW / 2
-										local top = p.Y - (n * rowH) / 2
-										local now = os.clock()
-										for i, cd in ipairs(cds) do
-											local y = top + (i - 1) * rowH
-											local flash = cdState.flashTimes[plr.Name .. "_" .. cd.Name]
-											local fill, tcol
-											if flash and now - flash < 0.15 then
-												fill, tcol = "#ffffff", "#000000"
-											elseif cd.IsReady then
-												fill, tcol = "#2ed23c", "#ffffff"
-											else
-												fill, tcol = "#d92b28", "#ffffff"
+										local boxW = bwStuds * ppStud
+										local boxH = bhStuds * ppStud
+										if boxW >= 1 and boxH >= 1 then
+											local rowH = 0.227 * boxH
+											local gap = 0.03 * boxH
+											local left = p.X - boxW * 0.5
+											local top = p.Y - boxH * 0.5
+											local now = os.clock()
+											local numFs = fitText("0", boxW * 0.3, rowH * 0.3)
+											local boxWi = math.max(1, math.floor(boxW + 0.5))
+											local rowHi = math.max(1, math.floor(rowH + 0.5))
+											for i, cd in ipairs(cds) do
+												local y = top + (i - 1) * (rowH + gap)
+												local flash = cdState.flashTimes[plr.Name .. "_" .. cd.Name]
+												local flashNow = flash and (now - flash) < 0.15
+												local fill, tcol
+												if flashNow then
+													fill, tcol = "#ffffff", "#000000"
+												elseif cd.IsReady then
+													fill, tcol = "#1e9a28", "#ffffff"
+												else
+													fill, tcol = "#b32222", "#ffffff"
+												end
+												items[#items + 1] = {
+													t = "r", x = math.floor(left), y = math.floor(y),
+													w = boxWi, h = rowHi,
+													fill = fill, a = 1, r = 4,
+													stroke = "#3c0a0a", sa = 1, sw = 1,
+												}
+												-- SlotNumber: 30% x 30% label at (4, 2) px.
+												items[#items + 1] = {
+													t = "t", x = math.floor(left + 4), y = math.floor(y + 2),
+													w = math.max(1, math.floor(boxW * 0.3)),
+													h = math.max(1, math.floor(rowH * 0.3)),
+													text = tostring(i), color = tcol,
+													size = numFs, align = "left", valign = "top",
+												}
+												-- CooldownText: (1,-4) x (1,-12) at (2, 6) px.
+												if rowH > 12 then
+													local tw = math.max(1, math.floor(boxW - 4))
+													local th = math.max(1, math.floor(rowH - 12))
+													items[#items + 1] = {
+														t = "t", x = math.floor(left + 2), y = math.floor(y + 6),
+														w = tw, h = th,
+														text = cd.Name, color = tcol,
+														size = fitText(cd.Name, tw, th),
+														align = "center", valign = "center", wrap = true,
+													}
+													-- CooldownOverlay: full-box red remaining seconds.
+													if not cd.IsReady and not flashNow then
+														local rem = string.format("%.0f", cd.Remaining)
+														items[#items + 1] = {
+															t = "t", x = math.floor(left), y = math.floor(y),
+															w = boxWi, h = rowHi,
+															text = rem, color = "#ff4b4b",
+															size = fitText(rem, boxW, rowH),
+															align = "center", valign = "center",
+														}
+													end
+												end
 											end
-											local label = cd.Name
-											if not cd.IsReady then
-												label = label .. "  " .. string.format("%.0f", cd.Remaining)
-											end
-											local text = i .. " " .. label
-											local fs = math.clamp(math.floor(math.min(rowH * 0.5, (rowW - 6) / (math.max(1, #text) * 0.55)) + 0.5), 8, 20)
-											items[#items + 1] = {
-												t = "r", x = math.floor(left), y = math.floor(y),
-												w = rowW, h = rowH - 1, fill = fill, a = 0.9, r = 3,
-											}
-											items[#items + 1] = {
-												t = "t", x = math.floor(left + 3), y = math.floor(y),
-												w = rowW - 6, h = rowH - 1,
-												text = text, color = tcol,
-												size = fs, align = "left", valign = "center",
-											}
 										end
 									end
 								end
@@ -11410,31 +11483,42 @@ espState.spStart = function()
 					end
 				end
 
-				-- 4) Dash CD bars: green fill = dash ready
+				-- 4) Dash CD bars: mirror the real bar geometry (0.38 x 2.2 studs
+				--    centred 1.6 studs left of the head). No pixel minimums, so
+				--    distant bars shrink with the player instead of drifting over
+				--    them.
 				if cam and espState.dashEnabled then
+					local up, look = cam.CFrame.UpVector, cam.CFrame.LookVector
 					for _, entry in pairs(espState.dash) do
 						local bb = entry and entry.billboard
 						local head = bb and bb.Adornee
 						if head and head.Parent then
-							local p = cam:WorldToViewportPoint(head.Position - right * 1.6)
+							local so = bb.StudsOffset
+							local p = cam:WorldToViewportPoint(
+								head.Position + right * so.X + up * so.Y + look * so.Z)
 							if p.Z > 0 then
 								local frac = 1
 								if entry.clip then frac = entry.clip.Size.Y.Scale end
 								frac = math.clamp(frac, 0, 1)
-								local hPx = espState.spProjHeight(cam, head.Position)
-								local bw = math.clamp(math.floor(0.065 * hPx + 0.5), 3, 16)
-								local bh = math.clamp(math.floor(0.37 * hPx + 0.5), 12, 100)
-								local bx, by = math.floor(p.X - bw / 2), math.floor(p.Y - bh / 2)
-								items[#items + 1] = {
-									t = "r", x = bx, y = by, w = bw, h = bh,
-									fill = "#26262a", a = 1, r = 2,
-								}
-								local fh = math.floor(bh * frac + 0.5)
-								if fh > 0 then
+								local ppStud = espState.spProjHeight(cam, head.Position) / 5
+								local bw = bb.Size.X.Scale * ppStud
+								local bh = bb.Size.Y.Scale * ppStud
+								if bw >= 0.5 and bh >= 0.5 then
+									local wi = math.max(1, math.floor(bw + 0.5))
+									local hi = math.max(1, math.floor(bh + 0.5))
+									local bx = math.floor(p.X - bw * 0.5)
+									local by = math.floor(p.Y - bh * 0.5)
 									items[#items + 1] = {
-										t = "r", x = bx, y = by + bh - fh, w = bw, h = fh,
-										fill = frac >= 0.999 and "#32dc3c" or "#e04a3c", a = 1, r = 2,
+										t = "r", x = bx, y = by, w = wi, h = hi,
+										fill = "#26262a", a = 1, r = 2,
 									}
+									local fh = math.floor(hi * frac + 0.5)
+									if fh > 0 then
+										items[#items + 1] = {
+											t = "r", x = bx, y = by + hi - fh, w = wi, h = fh,
+											fill = frac >= 0.999 and "#32dc3c" or "#e04a3c", a = 1, r = 2,
+										}
+									end
 								end
 							end
 						end
@@ -11480,6 +11564,38 @@ espState.spStart = function()
 								w = 14, h = 14, fill = "#50ff8c", a = 1, r = 3,
 								stroke = "#000000", sa = 1, sw = 1, rot = 45,
 							}
+						end
+					end
+				end
+
+				-- 7b) Lock-on ring: its world-space billboard is disabled while
+				-- streamproofing (the CanvasGroup cannot cover it), so redraw the
+				-- same red circle outline on the adorned torso.
+				if cam and lockIndicator then
+					local ad = lockIndicator.Adornee
+					if ad and ad.Parent then
+						local p = cam:WorldToViewportPoint(ad.Position)
+						if p.Z > 0 then
+							local ppStud = espState.spProjHeight(cam, ad.Position) / 5
+							local side = math.max(2, 1.2 * ppStud)
+							local wi = math.max(1, math.floor(side + 0.5))
+							items[#items + 1] = {
+								t = "r", x = math.floor(p.X - side * 0.5), y = math.floor(p.Y - side * 0.5),
+								w = wi, h = wi, stroke = "#ff3232", sa = 1, sw = 2,
+								r = math.max(1, math.floor(wi * 0.5)), a = 1,
+							}
+						end
+					end
+				end
+
+				-- 7c) Off-screen arrows: their real frames live inside the
+				-- transparency group while streamproofing, so mirror the active
+				-- ones (the rotation is carried on the text items).
+				if arrowsEnabled then
+					for _, arrow in ipairs(cdState.arrowPool) do
+						local af = arrow.Frame
+						if af and af.Visible and af.Parent then
+							espState.spScanGui(af, items)
 						end
 					end
 				end
