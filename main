@@ -11347,6 +11347,55 @@ espState.spStart = function()
 				math.max(1, w) * 0.95 / (n * 0.56))
 			return math.max(1, math.floor(s + 0.5))
 		end
+		-- Roblox uses TextScaled + TextWrapped for the move name. A single
+		-- line estimate shrank long names to the 6 px floor, which then
+		-- overflowed the tiny row label (row height is distance-scaled).
+		-- Split the name into at most 3 lines here so the pusher can emit
+		-- one single-line item per line, always centred inside the row.
+		local function layoutMoveName(txt, maxW, maxH)
+			local words = {}
+			for word in string.gmatch(tostring(txt), "%S+") do
+				words[#words + 1] = word
+			end
+			if #words == 0 or maxW < 1 or maxH < 1 then return nil end
+			local function try(fs)
+				local lines, cur, curW = {}, nil, 0
+				-- Slightly wider than the SemiBold estimate: the outlined
+				-- move labels render Bold in the overlay.
+				local charW, spaceW = fs * 0.58, fs * 0.30
+				for _, word in ipairs(words) do
+					local ww = #word * charW
+					if ww > maxW + 0.5 then return nil end
+					if not cur then
+						cur, curW = word, ww
+					elseif curW + spaceW + ww <= maxW + 0.5 then
+						cur = cur .. " " .. word
+						curW = curW + spaceW + ww
+					else
+						lines[#lines + 1] = cur
+						cur, curW = word, ww
+						-- The current word starts a fourth line.
+						if #lines >= 3 then return nil end
+					end
+				end
+				if cur then lines[#lines + 1] = cur end
+				if #lines > 3 or #lines * fs * 1.4 > maxH + 0.5 then return nil end
+				return lines
+			end
+			local lo, hi = 1, math.max(1, math.floor(maxH / 1.4))
+			local bestFs, bestLines
+			while lo <= hi do
+				local mid = math.floor((lo + hi) * 0.5)
+				local lines = try(mid)
+				if lines then
+					bestFs, bestLines = mid, lines
+					lo = mid + 1
+				else
+					hi = mid - 1
+				end
+			end
+			return bestFs, bestLines
+		end
 		local function revert(msg)
 			espState.streamproof = false
 			if settingsRefs.streamproof then settingsRefs.streamproof.Set(false) end
@@ -11417,35 +11466,67 @@ espState.spStart = function()
 													stroke = "#3c0a0a", sa = 1, sw = 1,
 												}
 												-- SlotNumber: 30% x 30% label at (4, 2) px.
-												items[#items + 1] = {
-													t = "t", x = math.floor(left + 4), y = math.floor(y + 2),
-													w = math.max(1, math.floor(boxW * 0.3)),
-													h = math.max(1, math.floor(rowH * 0.3)),
-													text = tostring(i), color = tcol,
-													size = numFs, align = "left", valign = "top",
-												}
-												-- CooldownText: (1,-4) x (1,-12) at (2, 6) px.
-												if rowH > 12 then
-													local tw = math.max(1, math.floor(boxW - 4))
-													local th = math.max(1, math.floor(rowH - 12))
+												-- min=1 disables the app's 6 px floor so the
+												-- distance-scaled number cannot outgrow its row.
+												if rowH >= 4 then
 													items[#items + 1] = {
-														t = "t", x = math.floor(left + 2), y = math.floor(y + 6),
-														w = tw, h = th,
-														text = cd.Name, color = tcol,
-														size = fitText(cd.Name, tw, th),
-														align = "center", valign = "center", wrap = true,
+														t = "t", x = math.floor(left + 4), y = math.floor(y + 2),
+														w = math.max(1, math.floor(boxW * 0.3)),
+														h = math.max(1, math.floor(rowH * 0.3)),
+														text = tostring(i), color = tcol,
+														size = numFs, min = 1,
+														align = "left", valign = "top",
 													}
-													-- CooldownOverlay: full-box red remaining seconds.
-													if not cd.IsReady and not flashNow then
-														local rem = string.format("%.0f", cd.Remaining)
+												end
+												-- CooldownText: TextScaled+TextWrapped, but the
+												-- lines are split here and centred inside the row,
+												-- so a long name can never hang below its box.
+												local padX = math.min(2, math.max(1, boxW * 0.05))
+												local tw = math.max(1, math.floor(boxW - padX * 2))
+												local th = math.max(1, rowH - 1)
+												local nameFs, nameLines = layoutMoveName(cd.Name, tw, th)
+												if not nameFs or nameFs < 6 then
+													-- Too little room to wrap: one ellipsised
+													-- line (capped, so it still names the move)
+													-- beats 5 px text or text outside the box.
+													nameFs = math.min(9, math.floor(th / 1.4))
+													if nameFs >= 6 then
+														nameLines = { tostring(cd.Name) }
+													else
+														nameFs, nameLines = nil, nil
+													end
+												end
+												if nameFs then
+													local lineH = nameFs * 1.4
+													local startY = y + (rowH - #nameLines * lineH) * 0.5
+													for li, line in ipairs(nameLines) do
 														items[#items + 1] = {
-															t = "t", x = math.floor(left), y = math.floor(y),
-															w = boxWi, h = rowHi,
-															text = rem, color = "#ff4b4b",
-															size = fitText(rem, boxW, rowH),
+															t = "t",
+															x = math.floor(left + padX),
+															y = math.floor(startY + (li - 1) * lineH),
+															w = math.ceil(tw), h = math.ceil(lineH),
+															text = line, color = tcol,
+															size = nameFs, min = 1,
 															align = "center", valign = "center",
+															wrap = false, ol = true,
 														}
 													end
+												end
+												-- CooldownOverlay: full-box red remaining seconds.
+												if not cd.IsReady and not flashNow and rowH >= 6 then
+													local rem = string.format("%.0f", cd.Remaining)
+													-- TextScaled fills the row: don't apply the
+													-- 22 px cap used by the smaller HUD labels.
+													local remFs = math.max(1, math.floor(math.min(
+														rowH * 0.62,
+														boxW * 0.95 / (math.max(1, #rem) * 0.56)) + 0.5))
+													items[#items + 1] = {
+														t = "t", x = math.floor(left), y = math.floor(y),
+														w = boxWi, h = rowHi,
+														text = rem, color = "#ff4b4b",
+														size = remFs, min = 1,
+														align = "center", valign = "center", ol = true,
+													}
 												end
 											end
 										end
